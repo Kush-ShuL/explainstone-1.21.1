@@ -1,0 +1,33 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "GPL-3.0"
+
+[[mods]]
+modId = "explainstone"
+version = "${version}"
+displayName = "Explainstone and Songmelyn"
+authors = "GINKA_3L96WW1"
+description = '''
+Stone speakers that play your own Ogg music (Vorbis or Opus) for everyone nearby.
+'''
+
+[[dependencies.explainstone]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.explainstone]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1,1.22)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.explainstone]]
+modId = "architectury"
+type = "required"
+versionRange = "[13,)"
+ordering = "AFTER"
+side = "BOTH"

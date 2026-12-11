@@ -1,172 +1,44 @@
-buildscript {
+plugins {
+    id 'dev.architectury.loom' version '1.14.476' apply false
+    id 'architectury-plugin' version '3.4-SNAPSHOT'
+    id 'com.github.johnrengelman.shadow' version '8.1.1' apply false
+}
+
+architectury {
+    minecraft = project.minecraft_version
+}
+
+allprojects {
+    group = rootProject.maven_group
+    version = rootProject.mod_version
+}
+
+subprojects {
+    apply plugin: 'dev.architectury.loom'
+    apply plugin: 'architectury-plugin'
+
+    base {
+        archivesName = "$rootProject.archives_name-$project.name"
+    }
+
     repositories {
-        maven { url = 'https://maven.minecraftforge.net/' }
         mavenCentral()
+        maven { url 'https://maven.neoforged.net/releases/' }
     }
+
     dependencies {
-        classpath 'net.minecraftforge.gradle:ForgeGradle:3.+'
+        minecraft "net.minecraft:minecraft:$rootProject.minecraft_version"
+        mappings loom.officialMojangMappings()
     }
-}
-        
-apply plugin: 'net.minecraftforge.gradle'
-// Only edit below this line, the above code adds and enables the necessary things for Forge to be setup.
-apply plugin: 'eclipse'
-apply plugin: 'maven-publish'
 
-version = '4.4.13'
-group = 'com.ginka.explainstone'
-archivesBaseName = 'explainstone'
-
-sourceCompatibility = targetCompatibility = compileJava.sourceCompatibility = compileJava.targetCompatibility = '1.8' // Need this here so eclipse task generates correctly.
-
-// 源码含中文，Windows 默认 GBK 会编译失败
-tasks.withType(JavaCompile) {
-    options.encoding = 'UTF-8'
-}
-
-// 版本号有两处：这里的 version 与 Explainstone.VERSION 常量（FML 报的版本、acceptableRemoteVersions
-// 判定都用后者）。3.0.3 就因为只改了这里，jar 对内仍自称 3.0.2——编译前先对一次，别让它们再漂。
-compileJava.doFirst {
-    def src = file('src/main/java/com/ginka/explainstone/Explainstone.java').text
-    if (!src.contains('public static final String VERSION = "' + project.version + '"')) {
-        throw new GradleException("Explainstone.VERSION 与 build.gradle 的 version (${project.version}) 不一致")
+    java {
+        withSourcesJar()
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
-    // mcmod.info 也有一份版本号（mod 列表里显示的那份）。3.0.2–3.0.4 一直没人改它，
-    // 结果 jar 自报 3.0.4、mcmod.info 还写 3.0.2；一并纳入检查。
-    def meta = file('src/main/resources/mcmod.info').text
-    if (!meta.contains('"version": "' + project.version + '"')) {
-        throw new GradleException("mcmod.info 的 version 与 build.gradle 的 version (${project.version}) 不一致")
+
+    tasks.withType(JavaCompile).configureEach {
+        options.release = 21
+        options.encoding = 'UTF-8'
     }
-}
-
-minecraft {
-    // The mappings can be changed at any time, and must be in the following format.
-    // snapshot_YYYYMMDD   Snapshot are built nightly.
-    // stable_#            Stables are built at the discretion of the MCP team.
-    // Use non-default mappings at your own risk. they may not always work.
-    // Simply re-run your setup task after changing the mappings to update your workspace.
-    //mappings channel: 'snapshot', version: '20171003-1.12'
-    mappings channel: 'snapshot', version: '20171003-1.12'
-    // makeObfSourceJar = false // an Srg named sources jar is made by default. uncomment this to disable.
-    
-    // accessTransformer = file('src/main/resources/META-INF/accesstransformer.cfg')
-
-    // Default run configurations.
-    // These can be tweaked, removed, or duplicated as needed.
-    runs {
-        client {
-            workingDirectory project.file('run')
-
-            // Recommended logging data for a userdev environment
-            property 'forge.logging.markers', 'SCAN,REGISTRIES,REGISTRYDUMP'
-
-            // Recommended logging level for the console
-            property 'forge.logging.console.level', 'debug'
-        }
-
-        server {
-
-            // Recommended logging data for a userdev environment
-            property 'forge.logging.markers', 'SCAN,REGISTRIES,REGISTRYDUMP'
-
-            // Recommended logging level for the console
-            property 'forge.logging.console.level', 'debug'
-        }
-    }
-}
-
-repositories {
-    mavenCentral()
-}
-
-// Forge 1.12.2 没有 Jar-in-Jar，Opus 解码器只能摊进主 jar（见 PLAN 的 U24）。
-// 单独开一个 configuration 而不是直接拿 runtimeClasspath 过滤：后者混着 Minecraft 与 Forge 的一大堆产物。
-configurations {
-    embed
-    implementation.extendsFrom embed
-}
-
-dependencies {
-    // Specify the version of Minecraft to use, If this is any group other then 'net.minecraft' it is assumed
-    // that the dep is a ForgeGradle 'patcher' dependency. And it's patches will be applied.
-    // The userdev artifact is a special name and will get all sorts of transformations applied to it.
-    minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2864'
-
-    // 纯逻辑单测：logic/ 包不引用任何 Minecraft 类型，所以测试不需要游戏 classpath。
-    // 这里用 libs/ 里的 jar 而不是 'junit:junit:4.13.2'：本项目在断网环境构建
-    // （见 PLAN 附录 A 的 --offline），远程依赖在离线模式下解析不了。
-    testImplementation files('libs/junit-4.13.2.jar', 'libs/hamcrest-core-1.3.jar')
-
-    // Concentus 1.0.2：纯 Java 的 Opus 解码器（BSD-3，jar 根有 LICENSE-concentus.txt）。
-    // 同样走 libs/ 而不是 Maven 坐标——断网构建解析不了远程依赖。
-    // 除了这些类，它一个外部依赖都没有，摊进来不会连带别的 jar。
-    embed files('libs/concentus-1.0.2.jar')
-
-    // You may put jars on which you depend on in ./libs or you may define them like so..
-    // compile "some.group:artifact:version:classifier"
-    // compile "some.group:artifact:version"
-
-    // Real examples
-    // compile 'com.mod-buildcraft:buildcraft:6.0.8:dev'  // adds buildcraft to the dev env
-    // compile 'com.googlecode.efficient-java-matrix-library:ejml:0.24' // adds ejml to the dev env
-
-    // The 'provided' configuration is for optional dependencies that exist at compile-time but might not at runtime.
-    // provided 'com.mod-buildcraft:buildcraft:6.0.8:dev'
-
-    // These dependencies get remapped to your current MCP mappings
-    // deobf 'com.mod-buildcraft:buildcraft:6.0.8:dev'
-
-    // For more info...
-    // http://www.gradle.org/docs/current/userguide/artifact_dependencies_tutorial.html
-    // http://www.gradle.org/docs/current/userguide/dependency_management.html
-
-}
-
-// jar 的 manifest 字段：运行时可读回来，也让别的工具（启动器、崩档分析）看得到本品信息
-jar {
-    // 把 Concentus 的类摊进主 jar。排除 MANIFEST（会与下面这份打架）与 META-INF/maven
-    // （里面是它的 pom，摊进来只会让"这 jar 里到底有什么"更难查）。
-    from { configurations.embed.collect { zipTree(it) } }
-    exclude 'META-INF/MANIFEST.MF'
-    exclude 'META-INF/maven/**'
-    manifest {
-        attributes([
-            "Specification-Title": "explainstone",
-            "Specification-Vendor": "Explainstone 1.12.2 port",
-            "Specification-Version": "${version}",
-            "Implementation-Title": project.name,
-            "Implementation-Version": "${version}",
-            "Implementation-Vendor": "Explainstone 1.12.2 port",
-            "Implementation-Timestamp": new Date().format("yyyy-MM-dd'T'HH:mm:ssZ")
-        ])
-    }
-}
-
-// Example configuration to allow publishing using the maven-publish task
-// This is the preferred method to reobfuscate your jar file
-jar.finalizedBy('reobfJar') 
-// However if you are in a multi-project build, dev time needs unobfed jar files, so you can delay the obfuscation until publishing by doing
-//publish.dependsOn('reobfJar')
-
-publishing {
-    publications {
-        mavenJava(MavenPublication) {
-            artifact jar
-        }
-    }
-    repositories {
-        maven {
-            url "file:///${project.projectDir}/mcmodsrepo"
-        }
-    }
-}
-
-// FML does not support loading exploded directories as mods.
-// Eclipse works fine because it merges classes and resources when debugging
-// IntelliJ used to work because FG2 forced the files to be jared during debugging.
-// Since FG3+ doesn't do that, we need to merge the sourcesets from gradle's side.
-sourceSets.each {
-    def dir = layout.buildDirectory.file("sourcesSets/$it.name").get().asFile
-    it.output.resourcesDir = dir
-    it.java.outputDir = dir
 }

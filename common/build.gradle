@@ -1,0 +1,13 @@
+architectury {
+    common rootProject.enabled_platforms.split(',')
+}
+
+dependencies {
+    modImplementation "net.fabricmc:fabric-loader:$rootProject.fabric_loader_version"
+    modImplementation "dev.architectury:architectury:$rootProject.architectury_api_version"
+
+    // Opus 解码器：断网也能构建，所以走 libs/
+    implementation files('../libs/concentus-1.0.2.jar')
+    implementation 'com.googlecode.soundlibs:jorbis:0.0.17.4'
+    testImplementation files('../libs/junit-4.13.2.jar', '../libs/hamcrest-core-1.3.jar')
+}

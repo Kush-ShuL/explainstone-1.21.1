@@ -1,0 +1,658 @@
+package com.ginka.explainstone.tile;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+
+import com.ginka.explainstone.block.SpeakerBlock;
+import com.ginka.explainstone.logic.TrackNames;
+import com.ginka.explainstone.net.ModNetwork;
+import com.ginka.explainstone.net.PacketSpeakerState;
+import com.ginka.explainstone.playback.PlaybackState;
+import com.ginka.explainstone.playback.PlaybackTimeline;
+import com.ginka.explainstone.speaker.PlayMode;
+import com.ginka.explainstone.util.Log;
+
+import com.ginka.explainstone.ModBlocks;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+
+/**
+ * 讲解石 / 颂美铃 / 广播发信器共用的方块实体。
+ *
+ * <p>字段分两组（见 PLAN 3.4）：
+ * <ul>
+ *   <li><b>配置</b>：勾选的曲目列表 {@code Tracks}、音量、可听范围、播放模式</li>
+ *   <li><b>播放状态</b>：{@code Current}（放到列表第几首）、{@code Paused}（暂停还是停止）</li>
+ * </ul>
+ * 时间轴整段交给 {@link PlaybackTimeline}（三态 + 锚点 + 已播基准），
+ * **暂停保留进度**（决策 Q）。是否"正在发声"仍写在 blockstate 的 {@code playing} 里——
+ * 它是给渲染与红石看的，状态机才是真相；两者由 {@code setPlaying} 一起写。
+ *
+ * <p><b>缺键取默认值</b>（PLAN 1.5 约束 2）：这是健壮性，不是兼容——任何键读不到就用默认值、
+ * 不抛异常。**不认 0.x 的存档布局**：没有 {@code Tracks} 就是空列表，不从早期版本的单曲目
+ * 字段升级，也不猜任何旧键（§4.9）。
+ */
+public class SpeakerTileEntity extends BlockEntity {
+
+    public static final int VOLUME_MIN = 0;
+    public static final int VOLUME_MAX = 100;
+    public static final int VOLUME_DEFAULT = 100;
+    public static final int RANGE_MIN = 8;
+    public static final int RANGE_MAX = 48;
+    public static final int RANGE_DEFAULT = 32;
+    /** 勾选曲目数上限，同时兜住 NBT / 网络包的大小。 */
+    public static final int MAX_TRACKS = 256;
+    /**
+     * 上报时长的合法区间。
+     *
+     * <p>下限是 **1 tick**，不是 20：客户端按 {@code Math.round(秒 × 20)} 上报，一首 0.9 秒的
+     * 试听片段算出来是 18 tick，按 20 的下限会被直接丢掉，于是这首歌的 {@code durationMs} 永远是 0，
+     * 服务端时间轴（{@code durationMs <= 0} 就 continue）永远不会切歌，方块定格在 PLAYING。
+     * 空转不会发生——服务端每 tick 都按真实时长算曲末，1 tick 的曲子下一秒就换。
+     */
+    public static final int DURATION_MIN_TICKS = 1;
+    public static final int DURATION_MAX_TICKS = 20 * 60 * 30;
+
+    public SpeakerTileEntity(BlockPos pos, BlockState state) {
+        super(ModBlocks.SPEAKER_BE.get(), pos, state);
+    }
+
+    /** 服务端已加载的讲解石实例（1.21 没有"已加载方块实体列表"，自己记）。只在服务端主线程读写。 */
+    private static final java.util.Set<SpeakerTileEntity> LOADED = new java.util.LinkedHashSet<SpeakerTileEntity>();
+
+    /** 某个世界里当前已加载的实例快照。 */
+    public static List<SpeakerTileEntity> loadedIn(net.minecraft.world.level.Level world) {
+        List<SpeakerTileEntity> out = new ArrayList<SpeakerTileEntity>();
+        for (SpeakerTileEntity tile : LOADED) {
+            if (tile.level == world) {
+                out.add(tile);
+            }
+        }
+        return out;
+    }
+
+    /** 客户端已加载的实例（播放调度扫描用）。只在客户端主线程读写。 */
+    private static final java.util.Set<SpeakerTileEntity> LOADED_CLIENT = new java.util.LinkedHashSet<SpeakerTileEntity>();
+
+    public static List<SpeakerTileEntity> loadedClient() {
+        return new ArrayList<SpeakerTileEntity>(LOADED_CLIENT);
+    }
+
+    /** 关停时清空，免得上一个存档的实例留在里面。 */
+    public static void forgetAllLoaded() {
+        LOADED.clear();
+    }
+
+    @Override
+    public void setLevel(net.minecraft.world.level.Level newLevel) {
+        super.setLevel(newLevel);
+        if (newLevel != null) {
+            (newLevel.isClientSide() ? LOADED_CLIENT : LOADED).add(this);
+        }
+    }
+
+    @Override
+    public void setRemoved() {
+        super.setRemoved();
+        LOADED.remove(this);
+        LOADED_CLIENT.remove(this);
+    }
+
+    private final List<String> tracks = new ArrayList<String>();
+    /**
+     * 列表版本：内容真的变了才 +1。客户端拿快照里的版本与自己那份比，
+     * 不同就按 {@code PacketSpeakerList} 拉一次名单——不再让每份快照都拖着一整份名字。
+     *
+     * <p>存进 NBT：服务端重启后接着往上递增，不会出现"重启后版本回到 1、客户端同版本不重拉"
+     * 而显示旧名单的情况。
+     */
+    private int listVersion = 1;
+    /**
+     * 名单自上次同步后变过：{@link #sync()} 除了推状态，还要把名单主动推一遍。
+     *
+     * <p>只在内容变化时置位（见 {@link #applyTracks}）——名单不是每 tick 都变的，
+     * 而"改了列表的人在旁边"是最常见的路径，主动推一次省掉一个"客户端发现版本不对再来要"的来回。
+     */
+    private transient boolean listDirty;
+    private int volume = VOLUME_DEFAULT;
+    private int audibleRange = RANGE_DEFAULT;
+    private PlayMode mode = PlayMode.SEQUENCE;
+    /** 播放列表里的当前位置（索引）；列表为空时无意义。对应 NBT 键 {@code Current}。 */
+    private int currentIndex;
+    /**
+     * 时间轴：三态 + 已播基准 + 锚点 + 时长（决策 Q）。
+     *
+     * <p>它同时是**服务端唯一裁决者**（曲末推进看它）与**客户端渲染来源**（收到同步后用它
+     * 换算到本设备时钟）。0.7.x 那套 {@code startTick/paused/durationTicks/localStartTick} 四个字段
+     * 各自为政，正是"进度条在走、没声音"的温床。
+     */
+    private PlaybackTimeline timeline = new PlaybackTimeline();
+    /** 玩家是否动过配置。未配置的方块在开界面时会套用客户端"上次设置"的值。 */
+    private boolean configured;
+    /**
+     * 最后一个动了这个方块的人（玩家名，空 = 没人动过 / 旧存档）。
+     *
+     * <p>现在会填。**只用于显示**——状态行的「由 X 暂停」、`/es status` 的归属，以及将来
+     * 冲突提示（"你改的时候 A 也在改"）。**不参与任何权限判断**：8 格内任何玩家都能操作，
+     * 这一条没有变。
+     *
+     * <p>存进 NBT：重启之后「谁暂停的」还答得出来。旧存档没有这个键 → 空串，不是什么要迁移的东西。
+     */
+    private String lastOperator = "";
+
+    // ------------------------------------------------------------------ 操作者
+
+    /** 最后一个操作这个方块的玩家名；空串 = 不知道（旧存档 / 没人动过）。 */
+    public String lastOperator() {
+        return lastOperator;
+    }
+
+    /**
+     * 记下这次是谁动的。传 null/空等于"不知道"，不会写成 "null"。
+     *
+     * <p>只在**动作类**操作里调（见 {@code PacketSpeakerAction}）：上报时长和要快照不算"动过"，
+     * 否则"谁最后碰了它"会被每隔几秒就来的对账请求刷成一个只是站在旁边听的人。
+     */
+    public void setLastOperator(String name) {
+        String safe = name == null ? "" : name.trim();
+        if (safe.length() > 32) {
+            safe = safe.substring(0, 32);
+        }
+        if (!safe.equals(lastOperator)) {
+            lastOperator = safe;
+            sync();
+        }
+    }
+
+    // ------------------------------------------------------------------ 曲目列表
+
+    public List<String> tracks() {
+        return Collections.unmodifiableList(tracks);
+    }
+
+    public boolean hasTracks() {
+        return !tracks.isEmpty();
+    }
+
+    /**
+     * 整份替换勾选列表。客户端把最终结果算好发上来——全选、反选、单点切换都是
+     * "客户端算、服务端存"，服务端不必知道客户端目录里有什么。
+     *
+     * <p><b>进度怎么处理</b>：按**曲名**判断，不按下标。
+     * <ul>
+     *   <li>当前这首还在新列表里 → 按名字重新定位下标，进度保留
+     *       （删掉它前面的曲目只会让下标变，不该让歌从中间开始）；</li>
+     *   <li>当前这首被删掉、或列表被清空 → **进度作废**：回到列表头、`STOPPED`、时长归零。
+     *       否则删掉 A 再塞一首 B，B 会从 A 播到的位置开始。</li>
+     * </ul>
+     * `PLAY` 每次都自带列表，所以"列表没变"必须走保留分支，不能一律重置。
+     */
+    public void setTracks(Collection<String> names) {
+        applyTracks(names);
+        configured = true;
+        sync();
+    }
+
+    /**
+     * 「提交并播放」（U21）：整份替换列表，并**从第一首开头**起播。
+     *
+     * <p><b>为什么要在方块实体里合成一个方法</b>：调用方若分两次写（{@code setTracks} 然后
+     * {@code startTrack}），中间会各广播一次快照——客户端可能先收到"列表换了但还在停着"，
+     * 再收到"在播"；多人下更糟：两次 sync 之间别的玩家界面会闪一下。这里把"换列表 + 下标归零
+     * + 时间轴从头"写成一个方法，只同步一次，服务端也不存在中间态。
+     *
+     * <p><b>下标为什么强制归零</b>：{@link #setTracks} 的规矩是"当前这首还在新列表里就保留进度"
+     * （删掉它前面的曲目不该让歌从头开始）。但「提交并播放」的语义是玩家明确要求"重新来一遍"，
+     * 保留进度反而违背按钮本身的意思。
+     *
+     * <p>时长归零是必须的：上一首的 {@code durationMs} 若留着，Ticker 会拿它判曲末，
+     * 新的第一首还没测出时长就可能被判"已经播完"而直接跳走。
+     */
+    public void setTracksAndPlay(Collection<String> names, long now) {
+        applyTracks(names);
+        configured = true;
+        currentIndex = 0;
+        timeline.stop();
+        timeline.setDurationMs(0L);
+        timeline.play(now);
+        sync();
+    }
+
+    /**
+     * {@link #setTracks} 与 {@link #setTracksAndPlay} 共用的那一半：只改列表与下标，
+     * 不碰 {@code configured}，也不同步——同步的时机由调用方决定（一次还是两次）。
+     */
+    private void applyTracks(Collection<String> names) {
+        String previous = currentTrack();
+        List<String> before = new ArrayList<String>(tracks);
+        tracks.clear();
+        if (names != null) {
+            // LinkedHashSet 去重且保序：顺序就是播放顺序
+            LinkedHashSet<String> unique = new LinkedHashSet<String>();
+            for (String name : names) {
+                String safe = sanitizeTrackName(name);
+                if (safe != null) {
+                    unique.add(safe);
+                }
+                if (unique.size() >= MAX_TRACKS) {
+                    break;
+                }
+            }
+            tracks.addAll(unique);
+        }
+        if (tracks.isEmpty()) {
+            currentIndex = 0;
+            resetProgress();
+        } else {
+            int keep = previous == null ? -1 : tracks.indexOf(previous);
+            if (keep >= 0) {
+                currentIndex = keep;
+            } else {
+                currentIndex = 0;
+                resetProgress();
+            }
+        }
+        // 内容真变了才换版本：PLAY 每次都自带列表、SET_TRACKS 也可能提交同一份，
+        // 无条件递增会让客户端白拉一遍几百首的名字。
+        if (!tracks.equals(before)) {
+            listVersion++;
+            listDirty = true;
+        }
+    }
+
+    /** 当前列表版本；{@link #applyTracks} 只在内容变化时递增。0 不会被用（初始为 1）。 */
+    public int listVersion() {
+        return listVersion;
+    }
+
+    /** 进度作废：停止 + 清时长。换曲目（推进）与列表变更都走这里，语义只有一条"从头"。 */
+    private void resetProgress() {
+        timeline.stop();
+        timeline.setDurationMs(0L);
+    }
+
+    /** 当前该播的文件名；列表为空返回 null。 */
+    public String currentTrack() {
+        if (tracks.isEmpty()) {
+            return null;
+        }
+        return tracks.get(clampIndex(currentIndex));
+    }
+
+    /**
+     * 一首播完：按模式选下一首，并把时间轴挪到 {@code now}（时长归零，等客户端重新上报）。
+     *
+     * <p>把"推进"与"起新时间轴"合成一次写：分成两次的话，每次 {@code sync()} 都要序列化整份
+     * NBT（最多 256 个曲目名）并广播给周围玩家，换一首歌能连发三四次。
+     * 换一首歌能连发三四次。
+     *
+     * @return true 表示还要继续播（已换到下一首）；false 表示列表放完了，由调用方收尾
+     */
+    public boolean advanceAndBegin(long now) {
+        boolean more = advanceInternal();
+        if (more) {
+            timeline.selectTrack(currentIndex, now);
+            timeline.setDurationMs(0L);
+            timeline.play(now);
+        }
+        sync();
+        return more;
+    }
+
+    /** 列表放完的收尾：位置归零、清时间轴、退出暂停态。一次 sync。 */
+    public void finishPlaylist() {
+        this.currentIndex = 0;
+        timeline.stop();
+        sync();
+    }
+
+    /** 推进逻辑本体，不负责同步；由 {@link #advanceAndBegin(long)} 统一收口。 */
+    private boolean advanceInternal() {
+        if (tracks.isEmpty()) {
+            return false;
+        }
+        switch (mode) {
+            case REPEAT_ONE:
+                return true;
+            case SEQUENCE:
+            default:
+                int next = clampIndex(currentIndex) + 1;
+                if (next >= tracks.size()) {
+                    currentIndex = 0;
+                    return false;
+                }
+                currentIndex = next;
+                return true;
+        }
+    }
+
+    // ------------------------------------------------------------------ 音量 / 范围 / 模式
+
+    public int getVolume() {
+        return volume;
+    }
+
+    public void setVolume(int value) {
+        this.volume = clamp(value, VOLUME_MIN, VOLUME_MAX);
+        configured = true;
+        sync();
+    }
+
+    public int getAudibleRange() {
+        return audibleRange;
+    }
+
+    public void setAudibleRange(int value) {
+        this.audibleRange = clamp(value, RANGE_MIN, RANGE_MAX);
+        configured = true;
+        sync();
+    }
+
+    public PlayMode getMode() {
+        return mode;
+    }
+
+    public void setMode(PlayMode mode) {
+        // 只有两个值，进来的必然是其中之一；null 兜底成顺序播放
+        this.mode = mode == null ? PlayMode.SEQUENCE : mode;
+        configured = true;
+        sync();
+    }
+
+    // ------------------------------------------------------------------ 播放状态
+
+    public PlaybackState state() {
+        return timeline.state();
+    }
+
+    /** 当前曲目在列表里的序号（对账回包要用它判断"是不是同一首"）。 */
+    public int currentIndex() {
+        return currentIndex;
+    }
+
+    // ------------------------------------------------------------------ 时间轴
+
+    /** 时间轴锚点（服务端世界时间）；0 = 没有锚点。Ticker 用它判"时间轴有没有在走"。 */
+    public long anchorTick() {
+        return timeline.anchorTick();
+    }
+
+    /** 时长（毫秒）；0 = 还不知道（等客户端解完上报）。 */
+    public long durationMs() {
+        return timeline.durationMs();
+    }
+
+    /** 已播毫秒（本设备时钟；客户端在收到同步后由基准锚定）。 */
+    public long elapsedMs(long now) {
+        return timeline.elapsedAt(now);
+    }
+
+    /**
+     * 播放 / 续播。
+     *
+     * <p><b>幂等</b>：已经在播时什么都不做（界面已经没有"从头播放"，要重头请先停止）。
+     * 暂停态**从暂停点继续**——（决策 Q）。
+     */
+    public void play(long now) {
+        timeline.play(now);
+        sync();
+    }
+
+    /**
+     * 暂停：不出声，**保留进度**（决策 M）：把"现在"冻进已播基准，续播从暂停点继续。
+     *
+     * <p>注意别被 0.7.x 的旧行为带偏：那时候 A1 不能 seek，暂停只能"停止发声 + 记住列表位置"，
+     * 所以续播必然回到曲首。现在源是我们自己的（A3），暂停可以真暂停，进度没有任何理由丢。
+     */
+    public void pause(long now) {
+        timeline.pause(now);
+        sync();
+    }
+
+    /** 停止：进度归零、回到列表第一首。 */
+    public void stop(long now) {
+        timeline.stop();
+        currentIndex = 0;
+        sync();
+    }
+
+    /** 从这一首的开头开始（换歌 / 单曲循环 / 停止态按播放）。 */
+    public void startTrack(long now) {
+        timeline.stop();
+        timeline.setDurationMs(0L);
+        timeline.play(now);
+        sync();
+    }
+
+    /** 同一首重播（{@code REPEAT_ONE}）：进度归零，保留已测出的时长。 */
+    public void restartTimeline(long now) {
+        timeline.seekTo(0L, now);
+        sync();
+    }
+
+    /**
+     * 时长上报：**只朝"更长"修正**，不朝短的改。
+     *
+     * <p>值域兜底：上报来自客户端（服务端不解码），坏客户端能把时长写成 1 tick（每 10 tick 换歌）
+     * 或天文数字（永不换歌）。
+     *
+     * <p>为什么允许覆盖："只认第一个报上来的"不行：索引里可能留着早期版本记下的偏小值
+     * （估算出来的 / 换过文件内容但同名），于是一首歌没播完就被判定曲末、跳到下一首——
+     * 症状正是"换歌过早"。同一个曲目 id 就是同一份内容，真实时长只有一份，
+     * 取更大的那个不会错：偏大最多晚切一点，偏小会直接把歌截断。差 1 秒以内视为抖动，不覆盖。
+     */
+    public void reportDuration(int ticks) {
+        if (ticks < DURATION_MIN_TICKS || ticks > DURATION_MAX_TICKS) {
+            return;
+        }
+        long incoming = ticks * PlaybackTimeline.MILLIS_PER_TICK;
+        long current = timeline.durationMs();
+        if (current > 0L && incoming <= current + 1000L) {
+            return;
+        }
+        boolean revised = current > 0L;
+        timeline.setDurationMs(incoming);
+        if (revised) {
+            Log.debug("duration revised on tile pos=" + worldPosition + " name="
+                + currentTrack() + " " + current + "ms -> " + incoming + "ms");
+        }
+        sync();
+    }
+
+
+    private boolean isClientSide() {
+        return level != null && level.isClientSide();
+    }
+
+    // ------------------------------------------------------------------ 同步
+
+    /**
+     * 写入后调用：标记脏（存档用）+ 通知附近客户端（界面与客户端音量用）。
+     * 只在服务端发通知，客户端调 {@code notifyBlockUpdate} 没有意义。
+     */
+    protected void sync() {
+        setChanged();
+        if (level != null && !level.isClientSide()) {
+            BlockState state = level.getBlockState(worldPosition);
+            level.sendBlockUpdated(worldPosition, state, state, 3);
+            // 名单变了就先主动推一遍（按 24 KB 分批，见 PacketSpeakerList）：
+            // 客户端收到随后的状态快照时版本已经对得上，不必再发一次请求
+            if (listDirty) {
+                listDirty = false;
+                ModNetwork.broadcastSpeakerList(level, worldPosition, this);
+            }
+            // 方块实体的 NBT 同步在这台机器上出现过"整份状态被重置"（见 D.21），
+            // 所以状态另走一条自己的通道推给客户端：播不播、播哪首、播到哪，都以它为准。
+            broadcastState();
+        }
+    }
+
+    /** 组装一份状态快照（服务端用）。 */
+    public PacketSpeakerState statePacket() {
+        long now = level == null ? 0L : level.getGameTime();
+        // 方块可能已经不在（实体被替换 / 被打掉的瞬间）：读 blockstate 前必须先确认它还是讲解石，
+        // 否则 getValue 会直接抛 IllegalArgumentException
+        BlockState state = level == null ? null : level.getBlockState(worldPosition);
+        boolean playing = state != null && state.getBlock() instanceof SpeakerBlock
+            && state.getValue(SpeakerBlock.PLAYING).booleanValue();
+        return new PacketSpeakerState(worldPosition, timeline.state(), playing,
+            timeline.elapsedAt(now), timeline.durationMs(), currentIndex,
+            volume, audibleRange, (byte) mode.ordinal(),
+            // 名单不跟着快照走，只带版本与条数（见 PacketSpeakerList）
+            listVersion, tracks.size(),
+            // 发包瞬间的服务端世界时间：客户端据它估"包在路上多久"，把起播点往前补
+            level == null ? 0L : now,
+            // 时间轴锚点：客户端据此算"还有多久才该出声"（决策 BI ②，起播留 1.7 秒准备）
+            timeline.anchorTick(),
+            // 最后一个操作者：状态行显示「由 X 暂停」。只显示，不做权限判定
+            lastOperator);
+    }
+
+    /** 把当前状态推给附近客户端（不写存档、不动 blockstate）。 */
+    public void broadcastState() {
+        if (level == null || level.isClientSide()) {
+            return;
+        }
+        ModNetwork.broadcastSpeakerState(level, worldPosition, statePacket());
+    }
+
+    @Override
+    protected void saveAdditional(CompoundTag compound, HolderLookup.Provider registries) {
+        super.saveAdditional(compound, registries);
+        ListTag list = new ListTag();
+        for (String track : tracks) {
+            list.add(StringTag.valueOf(track));
+        }
+        compound.put("Tracks", list);
+        compound.putInt("ListVersion", listVersion);
+        compound.putInt("Volume", volume);
+        compound.putInt("AudibleRange", audibleRange);
+        compound.putString("Mode", mode.getId());
+        compound.putInt("Current", currentIndex);
+        compound.putBoolean("Configured", configured);
+        if (!lastOperator.isEmpty()) {
+            compound.putString("LastOperator", lastOperator);
+        }
+
+        PlaybackState state = timeline.state();
+        compound.putInt("State", state.ordinal());
+        compound.putLong("ElapsedMs", timeline.baseElapsedMs());
+        compound.putLong("DurationMs", timeline.durationMs());
+        // 播放锚点（服务端世界时间）。0 = 没有锚点
+        compound.putLong("Anchor",
+            state == PlaybackState.PLAYING ? Math.max(1L, timeline.anchorTick()) : 0L);
+    }
+
+    @Override
+    protected void loadAdditional(CompoundTag compound, HolderLookup.Provider registries) {
+        super.loadAdditional(compound, registries);
+        tracks.clear();
+        if (compound.contains("Tracks")) {
+            ListTag list = compound.getList("Tracks", 8);
+            for (int i = 0; i < list.size(); i++) {
+                String safe = sanitizeTrackName(list.getString(i));
+                if (safe != null) {
+                    tracks.add(safe);
+                }
+            }
+        }
+        // 没有 Tracks 就是空列表；缺键一律取默认值，不抛异常
+        volume = clamp(compound.contains("Volume") ? compound.getInt("Volume") : VOLUME_DEFAULT,
+            VOLUME_MIN, VOLUME_MAX);
+        audibleRange = clamp(
+            compound.contains("AudibleRange") ? compound.getInt("AudibleRange") : RANGE_DEFAULT,
+            RANGE_MIN, RANGE_MAX);
+        mode = PlayMode.byId(compound.getString("Mode"));
+        currentIndex = compound.contains("Current") ? compound.getInt("Current") : 0;
+        currentIndex = tracks.isEmpty() ? 0 : Math.max(0, Math.min(tracks.size() - 1, currentIndex));
+        listVersion = Math.max(1, compound.getInt("ListVersion"));
+        configured = compound.getBoolean("Configured");
+        lastOperator = compound.getString("LastOperator");
+
+        // 没有 State 一律当停止
+        PlaybackState state = compound.contains("State")
+            ? PlaybackState.byOrdinal(compound.getInt("State"))
+            : PlaybackState.STOPPED;
+
+        long durationMs = compound.getLong("DurationMs");
+        long baseMs = compound.getLong("ElapsedMs");
+
+        if (isClientSide()) {
+            // 客户端不自己算时间轴：进度一律用服务端快照（PacketSpeakerState）
+            timeline = PlaybackTimeline.restore(PlaybackState.STOPPED, currentIndex, 0L, 0L, durationMs);
+        } else {
+            timeline = PlaybackTimeline.restore(state, currentIndex, baseMs,
+                compound.getLong("Anchor"), durationMs);
+        }
+    }
+
+    /**
+     * 同步给客户端的 NBT。不含 {@code Tracks}：名单走 {@code PacketSpeakerList}，按版本拉一次。
+     */
+    @Override
+    public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
+        CompoundTag tag = saveWithoutMetadata(registries);
+        tag.remove("Tracks");
+        return tag;
+    }
+
+    @Override
+    public Packet<ClientGamePacketListener> getUpdatePacket() {
+        return ClientboundBlockEntityDataPacket.create(this);
+    }
+
+    /** 把一个实例的完整状态搬到另一个实例（方块实体被重建时用）。 */
+    public void adoptFrom(SpeakerTileEntity other) {
+        if (other == null || other == this) {
+            return;
+        }
+        tracks.clear();
+        tracks.addAll(other.tracks);
+        listVersion = Math.max(listVersion, other.listVersion);
+        // 换了实例：把名单也主动推一遍（客户端那份不一定对得上新实例的内部状态）
+        listDirty = true;
+        volume = other.volume;
+        audibleRange = other.audibleRange;
+        mode = other.mode;
+        currentIndex = other.currentIndex;
+        configured = other.configured;
+        // 换实体（blockstate 写入导致 setBlockState 重建 TE）时，"由 X 暂停"这一行也要跟着走，
+        // 否则状态行会突然变成没有操作者。
+        lastOperator = other.lastOperator;
+        timeline = PlaybackTimeline.restore(other.timeline.state(), other.currentIndex,
+            other.timeline.baseElapsedMs(), other.timeline.anchorTick(), other.timeline.durationMs());
+        sync();
+    }
+
+    // ------------------------------------------------------------------ 工具
+
+    /**
+     * 校验并归一化曲目名：只允许单层文件名，必须 {@code .ogg} 结尾。
+     * 不合法返回 null（调用方按"不存在"处理）。
+     *
+     * <p>实现在 {@link TrackNames}，纯函数、可单测；这里保留一个入口是为了不改所有调用点。
+     */
+    public static String sanitizeTrackName(String name) {
+        return TrackNames.sanitize(name);
+    }
+
+    private int clampIndex(int index) {
+        return index < 0 ? 0 : (index >= tracks.size() ? tracks.size() - 1 : index);
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return value < min ? min : (value > max ? max : value);
+    }
+}

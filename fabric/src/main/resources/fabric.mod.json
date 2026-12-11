@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "explainstone",
+  "version": "${version}",
+  "name": "Explainstone and Songmelyn",
+  "description": "Stone speakers that play your own Ogg music (Vorbis or Opus) for everyone nearby.",
+  "authors": ["GINKA_3L96WW1"],
+  "license": "GPL-3.0",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["com.ginka.explainstone.fabric.ExplainstoneFabric"],
+    "client": ["com.ginka.explainstone.fabric.ExplainstoneFabricClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*",
+    "architectury": ">=13"
+  }
+}
