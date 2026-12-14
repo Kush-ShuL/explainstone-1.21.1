@@ -50,7 +50,14 @@ public class GuiTextField {
     }
 
     public boolean mouseClicked(int mouseX, int mouseY, int mouseButton) {
-        return box.mouseClicked(mouseX, mouseY, mouseButton);
+        // 1.21 的 EditBox 不会自己抢焦点（焦点由 Screen 管），这里自己判命中并设焦点
+        boolean hit = mouseX >= box.getX() && mouseX < box.getX() + box.getWidth()
+            && mouseY >= box.getY() && mouseY < box.getY() + box.getHeight();
+        box.setFocused(hit);
+        if (hit && mouseButton == 0) {
+            box.onClick(mouseX, mouseY);
+        }
+        return hit;
     }
 
     public void updateCursorCounter() {
