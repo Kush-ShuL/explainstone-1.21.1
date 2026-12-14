@@ -211,8 +211,11 @@ public final class AdminService {
             // id 形状但一首也没对上时，退回按名字再查一遍：名字恰好是 8 位十六进制这种极端情形
             // 不能因此删不掉。`/es list` 里显示的是带 .ogg 的名字，省掉后缀也认。
             id = CatalogStore.idOf(text);
-            if (id == null && !text.toLowerCase(Locale.ROOT).endsWith(".ogg")) {
+            if (id == null && !com.ginka.explainstone.logic.TrackNames.hasAudioExtension(text)) {
                 id = CatalogStore.idOf(text + ".ogg");
+                if (id == null) {
+                    id = CatalogStore.idOf(text + ".opus");
+                }
             }
         }
         if (id == null) {

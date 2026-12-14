@@ -124,7 +124,7 @@ public final class AudioStore {
      */
     public static File resolve(String name) {
         String safe = TrackNames.sanitize(name);
-        if (safe == null || !safe.equals(name) || !safe.toLowerCase(java.util.Locale.ROOT).endsWith(".ogg")) {
+        if (safe == null || !safe.equals(name) || !TrackNames.hasAudioExtension(safe)) {
             return null;
         }
         // **内容寻址的实体优先**（b1，决策 AF）：同一份内容只存一份，名字只是别名。

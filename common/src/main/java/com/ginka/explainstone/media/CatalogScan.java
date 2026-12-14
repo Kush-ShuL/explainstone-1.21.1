@@ -136,7 +136,7 @@ public final class CatalogScan {
 
     /** 给"为什么这个文件没被收"一句人话。只用于日志，不参与任何判断。 */
     private static String rejectReason(String name) {
-        if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".ogg")) {
+        if (!com.ginka.explainstone.logic.TrackNames.hasAudioExtension(name)) {
             return "不是 .ogg";
         }
         return "名字不合法";

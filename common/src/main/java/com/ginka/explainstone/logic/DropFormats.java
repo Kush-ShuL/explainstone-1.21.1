@@ -30,7 +30,10 @@ public final class DropFormats {
     public static final String OGG = "ogg";
 
     /** 默认名单；配置缺失 / 为空 / 全是本构建不认识的格式时回落到它。 */
-    public static final List<String> DEFAULTS = Collections.singletonList(OGG);
+    public static final String OPUS = "opus";
+
+    public static final List<String> DEFAULTS =
+        Collections.unmodifiableList(java.util.Arrays.asList(OGG, OPUS));
 
     /** 本构建能真正收进列表的格式。配置里出现的其它值一律忽略。 */
     private static final List<String> BUILD_SUPPORTED = DEFAULTS;

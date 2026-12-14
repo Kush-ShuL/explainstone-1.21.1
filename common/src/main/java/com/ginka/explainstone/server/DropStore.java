@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import com.ginka.explainstone.Explainstone;
+import com.ginka.explainstone.logic.TrackNames;
 import com.ginka.explainstone.logic.DropCapacity;
 import com.ginka.explainstone.logic.DropFormats;
 import com.ginka.explainstone.util.Log;
@@ -481,11 +482,11 @@ public final class DropStore {
             return false;
         }
         String lower = name.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".ogg") || lower.endsWith(".ogg.copy");
+        return lower.endsWith(".ogg") || lower.endsWith(".opus") || lower.endsWith(".ogg.copy");
     }
 
     private static boolean isOgg(String name) {
-        return name != null && name.toLowerCase(Locale.ROOT).endsWith(".ogg");
+        return TrackNames.hasAudioExtension(name);
     }
 
     /**

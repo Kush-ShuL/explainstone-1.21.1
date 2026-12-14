@@ -108,7 +108,7 @@ public final class LocalTrackStatus {
             }
             String raw = file.name();
             long size = file.sizeBytes();
-            if (raw == null || !raw.toLowerCase(java.util.Locale.ROOT).endsWith(".ogg")) {
+            if (raw == null || !TrackNames.hasAudioExtension(raw)) {
                 rows.add(new Row(raw == null ? "?" : raw, size, State.BLOCKED, "not_ogg"));
                 continue;
             }
@@ -184,7 +184,7 @@ public final class LocalTrackStatus {
 
     /** 从"名字 + 体积"反推它当初为什么被挪出去；判不出原因就是 {@code detached}。 */
     private static String rejectReason(String name, long size, long limit) {
-        if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".ogg")) {
+        if (!TrackNames.hasAudioExtension(name)) {
             return "not_ogg";
         }
         if (size <= 0L) {

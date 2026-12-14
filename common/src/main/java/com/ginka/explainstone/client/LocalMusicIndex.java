@@ -159,7 +159,7 @@ public final class LocalMusicIndex {
             long size = file.length();
             long modified = file.lastModified();
             // 只认 .ogg：判编码要读文件头，没必要为 .mp3 这类（注定被判 BLOCKED）也读一遍
-            Codec codec = name.toLowerCase(Locale.ROOT).endsWith(".ogg")
+            Codec codec = com.ginka.explainstone.logic.TrackNames.hasAudioExtension(name)
                 ? codecOf(file, name, size, modified) : Codec.UNKNOWN;
             list.add(new LocalFile(file, name, size, modified, codec));
             seen.add(name);

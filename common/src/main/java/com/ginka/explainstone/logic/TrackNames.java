@@ -27,12 +27,14 @@ public final class TrackNames {
 
     private static final String FORBIDDEN = "/\\:*?\"<>|";
     private static final String OGG = ".ogg";
+    private static final String OPUS = ".opus";
 
     private TrackNames() {
     }
 
     /**
-     * 校验并归一化：只允许单层文件名，必须 {@code .ogg} 结尾。
+     * 校验并归一化：只允许单层文件名，必须 {@code .ogg} 或 {@code .opus} 结尾
+     * （{@code .opus} 也是 Ogg 封装，两者在库里没有区别）。
      *
      * @return 合法的文件名（已 trim）；不合法返回 null，调用方按"不存在"处理
      */
@@ -54,9 +56,23 @@ public final class TrackNames {
                 return null;
             }
         }
-        if (!trimmed.toLowerCase(Locale.ROOT).endsWith(OGG)) {
+        if (!hasAudioExtension(trimmed)) {
             return null;
         }
         return trimmed;
+    }
+
+    /** 名字是否以 {@code .ogg} 或 {@code .opus} 结尾（不区分大小写）；只看扩展名，不校验其余部分。 */
+    public static boolean hasAudioExtension(String name) {
+        if (name == null) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.endsWith(OGG) || lower.endsWith(OPUS);
+    }
+
+    /** 命令里省略扩展名时补 {@code .ogg}；已经带 {@code .ogg} / {@code .opus} 的原样返回。 */
+    public static String withDefaultExtension(String name) {
+        return hasAudioExtension(name) ? name : name + OGG;
     }
 }

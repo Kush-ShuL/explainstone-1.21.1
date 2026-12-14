@@ -559,7 +559,7 @@ public class CommandExplainstone {
         // 不带它时先按删除账本比对，命中了只问一句、不发包（见 Uploader 的确认流程）。
         boolean confirmed = args.length >= 3 && "confirm".equalsIgnoreCase(args[args.length - 1]);
         // 允许 `/es upload 歌名`（自动补 .ogg）与 `/es upload 歌名.ogg` 两种写法
-        String name = args[1].toLowerCase(Locale.ROOT).endsWith(".ogg") ? args[1] : args[1] + ".ogg";
+        String name = TrackNames.withDefaultExtension(args[1]);
         // **先用同一套名字规则过一遍再拼路径**：`..` 与路径分隔符在这里就必须挡住，
         // 否则 `new File(musicDir, "../x.ogg")` 会读到音频文件目录之外的东西。
         String safe = TrackNames.sanitize(name);
@@ -906,7 +906,10 @@ public class CommandExplainstone {
             int index = Integer.parseInt(token);
             return index >= 1 && index <= library.size() ? library.get(index - 1) : null;
         } catch (NumberFormatException ignored) {
-            String name = token.toLowerCase(Locale.ROOT).endsWith(".ogg") ? token : token + ".ogg";
+            if (library.contains(token)) {
+                return token;
+            }
+            String name = TrackNames.withDefaultExtension(token);
             return library.contains(name) ? name : null;
         }
     }
@@ -952,7 +955,7 @@ public class CommandExplainstone {
             if (files != null) {
                 for (File file : files) {
                     if (file.isFile()
-                        && file.getName().toLowerCase(Locale.ROOT).endsWith(".ogg")) {
+                        && TrackNames.hasAudioExtension(file.getName())) {
                         out.add(file.getName());
                     }
                 }

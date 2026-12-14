@@ -98,4 +98,14 @@ public class TrackNamesTest {
 
         assertNull(TrackNames.sanitize("a" + name.toString()));
     }
+
+    /** .opus 也是 Ogg 封装，与 .ogg 一样可以进库；其他扩展名仍然不行。 */
+    @Test
+    public void acceptsOpusExtension() {
+        assertEquals("song.opus", TrackNames.sanitize("song.opus"));
+        assertEquals("Song.OPUS", TrackNames.sanitize("Song.OPUS"));
+        assertNull(TrackNames.sanitize("song.mp3"));
+        assertEquals("a.opus", TrackNames.withDefaultExtension("a.opus"));
+        assertEquals("a.ogg", TrackNames.withDefaultExtension("a"));
+    }
 }

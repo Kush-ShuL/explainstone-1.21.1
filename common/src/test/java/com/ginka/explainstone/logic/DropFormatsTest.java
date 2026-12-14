@@ -22,7 +22,8 @@ public class DropFormatsTest {
 
     @Test
     public void defaultIsOgg() {
-        assertEquals(Collections.singletonList("ogg"), DropFormats.DEFAULTS);
+        assertEquals(Arrays.asList("ogg", "opus"), DropFormats.DEFAULTS);
+        assertTrue(DropFormats.buildSupports("opus"));
         assertTrue(DropFormats.buildSupports("ogg"));
         assertFalse(DropFormats.buildSupports("mp3"));
     }
