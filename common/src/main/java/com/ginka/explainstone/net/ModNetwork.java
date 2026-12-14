@@ -9,6 +9,8 @@ import com.ginka.explainstone.Explainstone;
 import com.ginka.explainstone.tile.SpeakerTileEntity;
 
 import dev.architectury.networking.NetworkManager;
+import dev.architectury.platform.Platform;
+import dev.architectury.utils.Env;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -83,8 +85,15 @@ public final class ModNetwork {
             (msg, ctx) -> h.onMessage(msg, new MessageContext((ServerPlayer) ctx.getPlayer())));
     }
 
+    /**
+     * S→C 消息：两端都先声明类型（发包要用），但载荷类型只在专用服务器上单独登记——
+     * 客户端的 {@code registerReceiver(S2C)} 自己就会登记，两处都调会报"已注册"。
+     */
     private static <T extends IMessage> void toClientType(Class<T> cls) {
-        NetworkManager.registerS2CPayloadType(declare(cls), codec(cls));
+        CustomPacketPayload.Type<T> type = declare(cls);
+        if (Platform.getEnvironment() == Env.SERVER) {
+            NetworkManager.registerS2CPayloadType(type, codec(cls));
+        }
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
