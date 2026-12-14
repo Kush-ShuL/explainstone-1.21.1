@@ -163,6 +163,7 @@
   "gui.explainstone.simple.submitting_play.sp": "Saving and starting playback, waiting for confirmation...",
   "gui.explainstone.simple.submit_timeout": "No reply from the server; the send may not have gone through. Try again.",
   "gui.explainstone.simple.submit_timeout.sp": "Save failed",
+  "gui.explainstone.search": "Search tracks",
   "gui.explainstone.simple.empty": "The server has no tracks yet (drop .ogg files on it, or press \"Add audio\")",
   "gui.explainstone.simple.empty.sp": "No tracks yet. Press \"Add audio\" to pick some",
   "gui.explainstone.simple.no_snapshot": "No state from the block yet",

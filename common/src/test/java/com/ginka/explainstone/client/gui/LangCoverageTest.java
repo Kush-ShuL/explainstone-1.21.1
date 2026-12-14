@@ -241,7 +241,7 @@ public class LangCoverageTest {
                     base++;
                 }
             }
-            assertEquals(lang + " 的 gui 键数变了；删段或加段都该是显式的决定", 91, base);
+            assertEquals(lang + " 的 gui 键数变了；删段或加段都该是显式的决定", 92, base);
         }
     }
 }

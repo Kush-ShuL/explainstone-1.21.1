@@ -163,6 +163,7 @@
   "gui.explainstone.simple.submitting_play.sp": "正在保存并播放，等待确认…",
   "gui.explainstone.simple.submit_timeout": "没等到服务端回执，这次提交可能没生效，稍后再试",
   "gui.explainstone.simple.submit_timeout.sp": "保存失败",
+  "gui.explainstone.search": "搜索曲目",
   "gui.explainstone.simple.empty": "服务端还没有音频文件（先把 .ogg 放到服务端，或点「新增音频文件」）",
   "gui.explainstone.simple.empty.sp": "还没有音频文件。可以点「新增音频文件」",
   "gui.explainstone.simple.no_snapshot": "还没收到方块的状态",

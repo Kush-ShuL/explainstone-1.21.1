@@ -148,6 +148,9 @@ public class SpeakerScreen extends LegacyScreen {
      */
     private boolean volumeEdited;
     private boolean rangeEdited;
+    private GuiTextField searchField;
+    private String filter = "";
+    private static final int SEARCH_H = 14;
 
     public SpeakerScreen(BlockPos pos) {
         this.pos = pos;
@@ -169,6 +172,7 @@ public class SpeakerScreen extends LegacyScreen {
             // 太小：按钮与输入框都不建（看不见的按钮最容易被误点），字段置空让其余入口统一短路
             volumeField = null;
             rangeField = null;
+            searchField = null;
             return;
         }
         for (Sidebar.Slot slot : sidebar.slots()) {
@@ -244,6 +248,10 @@ public class SpeakerScreen extends LegacyScreen {
         volumeField.setMaxStringLength(3);
         rangeField = scaledField(1, x, Layout.sideFieldY(height, 1));
         rangeField.setMaxStringLength(2);
+        searchField = new GuiTextField(2, fontRenderer, Chrome.inv(listLeft()), Chrome.inv(Layout.contentTop()),
+            Chrome.inv(listWidth()), Chrome.inv(SEARCH_H - 2));
+        searchField.setMaxStringLength(40);
+        searchField.setText(filter);
         ClientSpeakerCache.Snapshot snapshot = ClientSpeakerCache.get(pos);
         volumeField.setText(String.valueOf(snapshot == null ? 100 : snapshot.volume));
         rangeField.setText(String.valueOf(snapshot == null ? 16 : snapshot.audibleRange));
@@ -377,7 +385,7 @@ public class SpeakerScreen extends LegacyScreen {
         // 目录未知时**不下"缺失"结论**：名字集合空着，勾选项会全部被标成
         // "已不在目录"——而真相是"列表还没到"。等服务端真的给出列表，下一次才判定
         selection.updateCatalog(names, catalogKnown);
-        int maxScroll = Math.max(0, selection.rows().size() - visibleRows());
+        int maxScroll = Math.max(0, shownRows().size() - visibleRows());
         if (scroll > maxScroll) {
             scroll = maxScroll;
         }
@@ -393,7 +401,7 @@ public class SpeakerScreen extends LegacyScreen {
      * 让这一行，框的上边才与左栏第一格的上边缘压在同一条线上。
      */
     private int listTop() {
-        return Layout.contentTop() + Layout.ROW_TOP;
+        return Layout.contentTop() + Layout.ROW_TOP + SEARCH_H;
     }
 
     private int listLeft() {
@@ -424,11 +432,27 @@ public class SpeakerScreen extends LegacyScreen {
      * 那个值与行高除不尽，222 高时余 11px，画出来就是底部那条"只有底色、没有任何内容"的空行。
      */
     private int listRowsBottom() {
-        return Layout.rowsBottom(height, statusLines().size());
+        return Layout.rowsBottomFrom(listTop(), height, statusLines().size());
+    }
+
+    /** 搜索框过滤后的行：大小写不敏感的子串匹配；勾选状态按名字存，过滤不改它。 */
+    private List<String> shownRows() {
+        List<String> rows = selection.rows();
+        if (filter.isEmpty()) {
+            return rows;
+        }
+        String needle = filter.toLowerCase(java.util.Locale.ROOT);
+        List<String> out = new ArrayList<String>();
+        for (String row : rows) {
+            if (row.toLowerCase(java.util.Locale.ROOT).contains(needle)) {
+                out.add(row);
+            }
+        }
+        return out;
     }
 
     private int visibleRows() {
-        return Layout.visibleRows(height, statusLines().size());
+        return Math.max(1, (Layout.listBottom(height, statusLines().size()) - listTop()) / ROW_H);
     }
 
     @Override
@@ -556,7 +580,7 @@ public class SpeakerScreen extends LegacyScreen {
 
     /** 三个勾选按钮点完：重排一次（缺失项状态会变）、刷新按钮置灰状态、回一句已选几首。 */
     private void selectionChanged() {
-        int maxScroll = Math.max(0, selection.rows().size() - visibleRows());
+        int maxScroll = Math.max(0, shownRows().size() - visibleRows());
         if (scroll > maxScroll) {
             scroll = maxScroll;
         }
@@ -638,6 +662,14 @@ public class SpeakerScreen extends LegacyScreen {
         // 输入框是按"逻辑坐标 ÷ 0.75"建的（见 buildFields），点击坐标要按同一系数换算
         int fx = Chrome.inv(mouseX);
         int fy = Chrome.inv(mouseY);
+        if (searchField != null && searchField.mouseClicked(fx, fy, mouseButton)) {
+            volumeField.setFocused(false);
+            rangeField.setFocused(false);
+            return;
+        }
+        if (searchField != null) {
+            searchField.setFocused(false);
+        }
         if (volumeField.mouseClicked(fx, fy, mouseButton)) {
             rangeField.setFocused(false);
             return;
@@ -659,7 +691,7 @@ public class SpeakerScreen extends LegacyScreen {
             return;
         }
         int index = scroll + (mouseY - listTop()) / ROW_H;
-        List<String> rows = selection.rows();
+        List<String> rows = shownRows();
         if (index < 0 || index >= rows.size()) {
             return;
         }
@@ -696,7 +728,7 @@ public class SpeakerScreen extends LegacyScreen {
     private void removeMissing(String name) {
         selection.toggle(name);
         sendPlayButton.enabled = !selection.isEmpty();
-        int maxScroll = Math.max(0, selection.rows().size() - visibleRows());
+        int maxScroll = Math.max(0, shownRows().size() - visibleRows());
         if (scroll > maxScroll) {
             scroll = maxScroll;
         }
@@ -715,7 +747,7 @@ public class SpeakerScreen extends LegacyScreen {
         if (wheel == 0) {
             return;
         }
-        int maxScroll = Math.max(0, selection.rows().size() - visibleRows());
+        int maxScroll = Math.max(0, shownRows().size() - visibleRows());
         scroll = Math.max(0, Math.min(maxScroll, scroll + (wheel > 0 ? -1 : 1)));
     }
 
@@ -731,6 +763,12 @@ public class SpeakerScreen extends LegacyScreen {
         }
         if (volumeField == null || rangeField == null) {
             super.keyTyped(typedChar, keyCode);
+            return;
+        }
+        if (searchField != null && searchField.isFocused()) {
+            searchField.textboxKeyTyped(typedChar, keyCode);
+            filter = searchField.getText().trim();
+            scroll = 0;
             return;
         }
         // 只收数字：音量 0–100、范围 1–64，多打的字符直接丢
@@ -872,8 +910,8 @@ public class SpeakerScreen extends LegacyScreen {
 
         drawRect(listLeft() - 1, listTop() - 1,
             listLeft() + listWidth() + 1, listRowsBottom() + 1, 0x66000000);
-        List<String> rows = selection.rows();
-        if (rows.isEmpty()) {
+        List<String> rows = shownRows();
+        if (selection.rows().isEmpty()) {
             drawWrapped(GuiText.format(ClientCatalog.isUnavailable()
                     ? "gui.explainstone.catalog_unavailable"
                     : ClientCatalog.isKnown()
@@ -915,6 +953,11 @@ public class SpeakerScreen extends LegacyScreen {
 
         // 底部：音量 / 范围（输入框）＋ 状态行
         drawFields();
+        ChromeText.drawField(searchField);
+        if (searchField != null && filter.isEmpty() && !searchField.isFocused()) {
+            ChromeText.draw(fontRenderer, GuiText.format("gui.explainstone.search"),
+                listLeft() + 4, Layout.contentTop() + (SEARCH_H - 2 - Chrome.TEXT_H) / 2, 0x808080);
+        }
         List<String> lines = statusLines();
         int statusTop = Layout.statusTop(height, lines.size());
         for (int i = 0; i < lines.size(); i++) {
