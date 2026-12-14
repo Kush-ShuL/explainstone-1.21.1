@@ -31,13 +31,13 @@ public class DropFormatsTest {
     @Test
     public void normalizeIsForgivingAboutSpelling() {
         List<String> formats = DropFormats.normalize(Arrays.asList(" OGG ", ".ogg", "Ogg"));
-        assertEquals("配了 ogg 就连 opus 一起收（同一种封装）", Arrays.asList("ogg", "opus"), formats);
+        assertEquals(Collections.singletonList("ogg"), formats);
     }
 
     @Test
     public void unsupportedFormatsAreIgnored() {
         List<String> formats = DropFormats.normalize(Arrays.asList("ogg", "mp3", "flac", ".wav"));
-        assertEquals("只留下本构建真的能收的", Arrays.asList("ogg", "opus"), formats);
+        assertEquals("只留下本构建真的能收的", Collections.singletonList("ogg"), formats);
         assertEquals(Arrays.asList("mp3", "flac", "wav"), DropFormats.ignored(
             Arrays.asList("ogg", "mp3", "flac", ".wav")));
         // 去重：同一项写两遍只报一次

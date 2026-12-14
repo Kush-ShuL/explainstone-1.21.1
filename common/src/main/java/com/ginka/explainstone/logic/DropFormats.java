@@ -61,11 +61,6 @@ public final class DropFormats {
                 result.add(format);
             }
         }
-        // .opus 就是 Ogg 封装：旧配置里只写了 ogg（4.4.x 之前的默认值，写进 limit.json 后不会自己更新）
-        // 也要连带收 opus，否则新放进去的 .opus 会被当成"格式不对"挪进 rejected/
-        if (result.contains(OGG) && !result.contains(OPUS)) {
-            result.add(OPUS);
-        }
         return result.isEmpty() ? DEFAULTS : Collections.unmodifiableList(result);
     }
 
